@@ -25,7 +25,13 @@ For exit code 3, the status is `check-failed`. The JSON output and the action ou
 
 If the server needs a login, put a bearer token in `MCP_DOCTOR_TOKEN`. Do not put a token in the URL.
 MCP Doctor sends the token only to the URL that you give, and only over HTTPS or to your own machine.
-The report hides the token and URL query values that have 6 or more characters.
+The report hides the token and URL query values that have 6 or more characters. It also hides a query key that has no value.
+It hides them everywhere, also in the host name and path of the URL. MCP revision dates stay visible.
+
+It finds a secret in upper or lower case, and with percent, JSON or HTML escapes, up to 3 times escaped.
+A secret of 6 or 7 characters that itself contains escape codes, such as `%b0`, can also stay visible.
+**It does not find** a secret that the server changes in another way: base64, a hash, more escapes, other text between
+its characters, or only a part of the secret. Do not publish the report of a server that you do not trust.
 
 ## Use the GitHub Action
 
@@ -55,6 +61,7 @@ This repository is private now, so other accounts cannot use the action.
 | No description, or a name outside the MCP recommendation | Warning |
 | Duplicate name, no name, or an invalid `inputSchema` | Error |
 | A later page is too slow or too large | Warning |
+| A part of the list needs access, but another part is open | Warning |
 | A later page has a server fault, or a cursor comes again | Error |
 
 **The severities and limits are our judgement. They are not MCP rules.**
@@ -69,8 +76,8 @@ This repository is private now, so other accounts cannot use the action.
 
 | Status | Meaning |
 |---|---|
-| `working` | The server completed an MCP exchange |
-| `protected` | HTTP 401, 402 or 403 |
+| `working` | The server completed an MCP exchange. The report can still have errors |
+| `protected` | HTTP 401, 402 or 403, and no tool list was read |
 | `page` | A web page or a document, not a server |
 | `redirect` | The URL redirects; the check stops |
 | `unsupported-transport` | The URL seems to use the deprecated HTTP+SSE transport |
@@ -89,11 +96,14 @@ If you supply a token and the server refuses it, the result depends on the evide
 | `insufficient_scope` in the challenge | Error |
 | Other HTTP 403 | Warning |
 
+If only a part of the tool list needs access, the status is `working` and the report has the warning `tools-access-partial`.
+This can occur on a later page, or if only one protocol generation needs access.
+
 Some web pages refuse POST requests with HTTP 403. If a GET request then shows a page, the status stays `protected`
 and the report has the warning `page-behind-refusal`. Use `--fail-on warning` to make this fail.
 
 An answer counts only if the official clients can use it. A result with an HTTP error status or an SSE event without
-its final blank line does not count.
+its final blank line does not count. A wrong `Content-Type` on a successful JSON-RPC answer is an error.
 
 ## What it sends
 
@@ -119,10 +129,12 @@ The project started by owner decision. **Demand from server owners is not tested
 ## Limits
 
 - It checks remote HTTP servers, not stdio servers.
-- It stops after 45 seconds, 20 tool pages, 10 seconds for one answer or 4 MB in one answer.
+- It stops after 45 seconds, 10 seconds for one answer or 4 MB in one answer. Time for name lookups is included.
+- It asks for no more tool pages after 20 pages, 10,000 tools or 16 MB of tool definitions.
 - If a limit stops the tool list after the first page, tool counts are partial and the report has a warning.
   If the first page is too slow or too large, there is no tool count and the report has an error.
 - If the 45 seconds end before a check starts or completes, the report has the warning `check-incomplete`.
+  If the tool list was not completed, tool counts are partial.
   This can occur if a server supports both protocol generations and answers slowly.
 - It does not check resources, prompts, tool results or the login itself.
 - It does not resume an SSE stream that the server closes before the answer.

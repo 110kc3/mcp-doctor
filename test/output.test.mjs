@@ -162,3 +162,75 @@ test('a failure while the report is made also gives a report', async () => {
   const { output, exitCode } = await runCheck({ url: 'https://a.example/', failOn: 'error' }, failOnce, check);
   assert.deepEqual([output, exitCode], ['check-failed', 3]);
 });
+
+const refusalFor = async (search, describe, token) => {
+  const server = await startServer(refuseWith(describe));
+  return JSON.stringify(await diagnose({ url: `${server.url}${search}`, token }));
+};
+const queryOf = ({ url }) => new URL(url, 'http://a.example').searchParams;
+
+test('a secret in the URL path is hidden, also after an internal failure', async () => {
+  const report = await refusalFor('/token-1234/value-5678?key=value-5678', () => 'x', 'token-1234');
+  assert.match(report, /\/mcp\/\[hidden\]\/\[hidden\]\?\[hidden\]"/);
+  const failing = async () => { throw new Error('x'); };
+  const options = { url: 'https://a.example/token-1234', token: 'token-1234', failOn: 'error' };
+  assert.equal((await runCheck(options, ({ url }) => url, failing)).output, 'https://a.example/[hidden]');
+});
+
+test('a query key without a value is hidden', async () => {
+  for (const search of ['?sk-live-abc123', '?mode=a&sk-live-abc123', '?sk-live-abc123==']) {
+    assert.doesNotMatch(await refusalFor(search, ({ url }) => `No route ${url}`), /sk-live/, search);
+  }
+});
+
+test('escaped forms of a secret are hidden', async () => {
+  const encodeTimes = (text, times) => times === 0 ? text : encodeURIComponent(encodeTimes(text, times - 1));
+  for (const times of [0, 1, 2]) {
+    assert.doesNotMatch(await refusalFor('?key=abc%2Fdef%2Bghi', ({ url }) => encodeTimes(url, times)), /def/, times);
+  }
+  assert.doesNotMatch(await refusalFor('?key=%ff%fesecretvalue', ({ url }) => url), /secretvalue/);
+  const special = `?key=${encodeURIComponent('ab"c/d&e<f\'g')}`;
+  const forms = [
+    (text) => JSON.stringify(text), (text) => JSON.stringify(text).replaceAll('/', '\\/'),
+    (text) => text.replaceAll('&', '\\u0026').replaceAll('<', '\\u003C'),
+    (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;'),
+    (text) => text.replaceAll("'", '&#x27;'), (text) => text.toUpperCase(),
+  ];
+  for (const form of forms) assert.match(await refusalFor(special, (request) => `<${form(queryOf(request).get('key'))}>`), /<(?:\\")?\[hidden\](?:\\")?>/);
+  const typed = await startServer(mcpHandler({ contentType: 'x/tok-abcdef' }));
+  assert.ok(!JSON.stringify(await diagnose({ url: typed.url, token: 'ToK-ABCDEF' })).includes('tok-abcdef'));
+});
+
+test('each secret is replaced once and MCP revisions stay visible', async () => {
+  assert.equal(redact('mode=hidden key=alpha-secret', ['alpha-secret', 'hidden']), 'mode=[hidden] key=[hidden]');
+  assert.equal(redact(redact('alpha-secret', ['alpha-secret', 'hidden']), ['alpha-secret', 'hidden']), '[hidden]');
+  assert.equal(redact('AAAABBBBCCCC é', ['AAAABBBB', 'BBBBCCCC']), '[hidden] é');
+  const server = await startServer(mcpHandler());
+  const report = await diagnose({ url: `${server.url}?version=2025-11-25` });
+  assert.deepEqual(report.protocolVersions, ['2026-07-28', '2025-11-25']);
+});
+
+test('no part of a secret shows at the end of a very long text', async () => {
+  const report = await refusalFor('', () => `${LONG_TOKEN} `.repeat(200), LONG_TOKEN);
+  assert.doesNotMatch(report, /eyJh|A1b2/);
+});
+
+test('an open handle does not delay the exit, and the output is complete', async () => {
+  const program = `import { runAndExit } from ${JSON.stringify(join(ROOT, 'lib/run.mjs'))};
+    setTimeout(() => {}, 20000);
+    await runAndExit(async () => { console.log('x'.repeat(500000)); return 1; });`;
+  const start = Date.now();
+  const { code, stdout } = await new Promise((resolve) => {
+    execFile(process.execPath, ['--input-type=module', '-e', program], (error, text) => resolve({ code: error?.code ?? 0, stdout: text }));
+  });
+  assert.deepEqual([code, stdout.length], [1, 500_001]);
+  assert.ok(Date.now() - start < 10_000);
+});
+
+test('a secret that contains escape-like text is hidden in every written form', () => {
+  const secret = 'k\\/9%9c"<&x\\\\Z';
+  const htmlForm = secret.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+  for (const form of [secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1), htmlForm]) {
+    assert.equal(redact(`before ${form} after`, [secret]), 'before [hidden] after');
+  }
+});

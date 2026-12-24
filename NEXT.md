@@ -11,7 +11,7 @@ The project started by owner decision. Tool usability is now the main value. Own
 
 ## Accepted work
 
-- [ ] Check the first [Actions run](https://github.com/110kc3/mcp-doctor/actions) once in the next session.
+- [x] The first [Actions run](https://github.com/110kc3/mcp-doctor/actions/runs/51555474609) and the run after the first bug check passed.
 
 ## Owner decisions, not selected
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { assertSafeMetadataUrl, isPrivateAddress, metadataUrlFromChallenge, resourceCoversTarget, wellKnownUrls } from '../lib/auth.mjs';
+import { assertSafeMetadataUrl, challengeParameter, isPrivateAddress, metadataUrlFromChallenge, resourceCoversTarget, wellKnownUrls } from '../lib/auth.mjs';
 import { diagnose } from '../lib/diagnose.mjs';
 import { closeServers, mcpHandler, sendJson, startServer } from './fixture-server.mjs';
 
@@ -144,4 +144,50 @@ test('special IPv6 ranges are private and public addresses are not', () => {
   for (const address of ['8.8.8.8', '::ffff:8.8.8.8', '2606:4700:4700::1111', '2001:4860:4860::8888']) {
     assert.equal(isPrivateAddress(address), false, address);
   }
+});
+
+const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+test('the total time limit during metadata checks is not a server fault', async () => {
+  const slowly = (handler) => async (exchange) => {
+    await pause(200);
+    return handler(exchange);
+  };
+  const redirecting = protectedHandler({
+    challenge: (origin) => `Bearer resource_metadata="${origin}/a"`,
+    documents: { '/a': ({ response }) => response.writeHead(302, { location: '/b' }).end(), '/b': validDocument },
+  });
+  const wellKnown = protectedHandler({ documents: { '/.well-known/oauth-protected-resource/mcp': validDocument } });
+  for (const [handler, totalMs] of [[redirecting, 700], [wellKnown, 500]]) {
+    const server = await startServer(slowly(handler));
+    assert.deepEqual(ids(await diagnose({ url: server.url, limits: { totalMs } })), ['login-required', 'check-incomplete']);
+  }
+});
+
+test('a slow metadata answer inside the total time is still a server fault', async () => {
+  const server = await startServer(protectedHandler({
+    challenge: (origin) => `Bearer resource_metadata="${origin}/slow"`, documents: { '/slow': () => {} },
+  }));
+  const report = await diagnose({ url: server.url, limits: { requestMs: 300 } });
+  assert.deepEqual(ids(report), ['login-required', 'auth-metadata-broken']);
+});
+
+test('the time for a name lookup is limited', async () => {
+  const server = await startServer(protectedHandler({ challenge: () => 'Bearer resource_metadata="https://meta.example/x"' }));
+  const resolve = async () => {
+    await pause(1500);
+    return [{ address: '127.0.0.1' }];
+  };
+  for (const limits of [{ totalMs: 400 }, { requestMs: 400 }]) {
+    const start = Date.now();
+    assert.deepEqual(ids(await diagnose({ url: server.url, limits, resolve })), ['login-required', 'check-incomplete']);
+    assert.ok(Date.now() - start < 1300);
+  }
+});
+
+test('challenge parameters inside quoted text are ignored', () => {
+  const challenge = 'Bearer error_description="see error=invalid_token, or \\"error=x\\"", Error="insufficient_scope"';
+  assert.equal(challengeParameter(challenge, 'error'), 'insufficient_scope');
+  assert.equal(challengeParameter('Bearer realm="a\\"b"', 'realm'), 'a"b');
+  assert.equal(challengeParameter(null, 'error'), undefined);
 });

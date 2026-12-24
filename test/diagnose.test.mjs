@@ -258,7 +258,8 @@ test('a slow second generation does not turn a complete list into an error', asy
     assert.equal(report.toolCount, 3);
     assert.deepEqual(report.findings.filter(({ severity }) => severity === 'error'), []);
     assert.equal(report.findings.filter(({ id }) => id === 'tools-size').length, 1);
-    assert.ok(ids(report).includes(slowMethodCall === 1 ? 'check-incomplete' : 'tools-partial'));
+    assert.ok(ids(report).includes('check-incomplete'));
+    assert.ok(!ids(report).includes('tools-partial'));
   }
 });
 
@@ -346,4 +347,66 @@ test('a repeated cursor does not count the same tools again', async () => {
   const { report } = await check(mcpHandler({ eras: ['legacy'], pages: () => ({ tools: [GOOD_TOOL], nextCursor: '1' }) }));
   assert.equal(report.toolCount, 1);
   assert.deepEqual(ids(report), ['cursor-repeated', 'older-revision']);
+});
+
+const onMethod = (method, answer, otherwise) => (exchange) => (exchange.message?.method === method ? answer : otherwise)(exchange);
+const isLegacyList = ({ request, message }) => message?.method === 'tools/list' && request.headers['mcp-protocol-version'] !== '2026-07-28';
+
+test('a refused notification does not hide a fault that access cannot explain', async () => {
+  const refuses = (options) => onMethod('notifications/initialized', respondWith(403), mcpHandler({ eras: ['legacy'], ...options }));
+  const faulty = await check(onMethod('tools/list', respondWith(500), refuses()));
+  assert.equal(faulty.report.status, 'working');
+  assert.deepEqual(ids(faulty.report), ['initialized-rejected', 'tools-list-failed', 'older-revision']);
+  const withoutTools = await check(refuses({ capabilities: {} }));
+  assert.equal(severityOf(withoutTools.report, 'initialized-rejected'), 'error');
+});
+
+test('the content type of each tool page is checked once for each value', async () => {
+  const plainText = ({ response, message }, result) =>
+    sendJson(response, { jsonrpc: '2.0', id: message.id, result }, { headers: { 'content-type': 'text/plain' } });
+  const pages = (cursor) => ({ tools: [{ ...GOOD_TOOL, name: `t${cursor ?? 0}` }], ...(cursor === '2' ? {} : { nextCursor: String(Number(cursor ?? 0) + 1) }) });
+  for (const firstWrongPage of [0, 1]) {
+    const { report } = await check(onMethod('tools/list', (exchange) => {
+      const { cursor } = exchange.message.params;
+      return Number(cursor ?? 0) >= firstWrongPage ? plainText(exchange, pages(cursor)) : answerWith(pages(cursor))(exchange);
+    }, mcpHandler({ eras: ['legacy'] })));
+    assert.equal(report.toolCount, 3);
+    assert.deepEqual(ids(report), ['content-type-wrong', 'older-revision']);
+  }
+  const modernFields = { resultType: 'complete', ttlMs: 0, cacheScope: 'public' };
+  const probed = await check(onMethod('tools/list', (exchange) =>
+    plainText(exchange, { ...modernFields, tools: [GOOD_TOOL] }), mcpHandler({ eras: ['modern'], discover: false })));
+  assert.deepEqual(ids(probed.report), ['discover-missing', 'content-type-wrong', 'modern-only']);
+});
+
+test('a legacy server can refuse server/discover with any content type', async () => {
+  const { report } = await check(onMethod('server/discover', ({ response, message }) =>
+    sendJson(response, { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'x' } }, { status: 404, headers: { 'content-type': 'text/plain' } }),
+  mcpHandler({ eras: ['legacy'] })));
+  assert.deepEqual(ids(report), ['older-revision']);
+});
+
+test('the total number and size of tools are limited', async () => {
+  const pages = (index) => ({ tools: [0, 1].map((item) => ({ ...GOOD_TOOL, name: `t${index}_${item}` })), nextCursor: String(index + 1) });
+  for (const limits of [{ toolCount: 4 }, { toolBytes: 500 }]) {
+    const { report } = await check(mcpHandler({ eras: ['legacy'], pages }), { limits });
+    assert.equal(report.toolCount, 4);
+    assert.equal(severityOf(report, 'tools-truncated'), 'warning');
+  }
+});
+
+test('open tools give a working status when another part needs access', async () => {
+  const oneGeneration = (exchange) => (isLegacyList(exchange) ? respondWith(401) : mcpHandler())(exchange);
+  const first = await check(oneGeneration);
+  assert.equal(first.report.status, 'working');
+  assert.equal(first.report.toolCount, 1);
+  assert.deepEqual(ids(first.report), ['tools-access-partial', 'auth-metadata-missing']);
+  const laterPage = (exchange) => (exchange.message?.params?.cursor
+    ? respondWith(401) : mcpHandler({ eras: ['legacy'], pages: () => ({ tools: [GOOD_TOOL], nextCursor: '1' }) }))(exchange);
+  const second = await check(laterPage);
+  assert.equal(second.report.status, 'working');
+  assert.match(second.report.findings.find(({ id }) => id === 'tools-access-partial').detail, /pages read: 1/);
+  const refusedToken = await check(oneGeneration, { token: 'valid-token' });
+  assert.equal(severityOf(refusedToken.report, 'token-rejected'), 'error');
+  assert.ok(!JSON.stringify(refusedToken.report).includes('not checked'));
 });

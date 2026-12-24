@@ -2,7 +2,7 @@ import { appendFileSync } from 'node:fs';
 import { countBySeverity } from './lib/findings.mjs';
 import { parseFailOn, parseTarget, parseToken, UsageError } from './lib/options.mjs';
 import { renderMarkdown, renderText } from './lib/report.mjs';
-import { exitSafely, runCheck } from './lib/run.mjs';
+import { runAndExit, runCheck } from './lib/run.mjs';
 import { workflowCommand } from './lib/text.mjs';
 
 const ANNOTATION_LEVELS = { error: 'error', warning: 'warning', info: 'notice' };
@@ -38,4 +38,4 @@ async function run(env) {
   return exitCode;
 }
 
-process.exitCode = await exitSafely(() => run(process.env));
+await runAndExit(() => run(process.env));

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArguments, USAGE, UsageError } from './lib/options.mjs';
 import { renderJson, renderText } from './lib/report.mjs';
-import { exitSafely, runCheck } from './lib/run.mjs';
+import { runAndExit, runCheck } from './lib/run.mjs';
 
 async function run(args, env) {
   if (args.includes('--help')) {
@@ -21,4 +21,4 @@ async function run(args, env) {
   return exitCode;
 }
 
-process.exitCode = await exitSafely(() => run(process.argv.slice(2), process.env));
+await runAndExit(() => run(process.argv.slice(2), process.env));

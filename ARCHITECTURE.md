@@ -4,7 +4,7 @@
 |---|---|
 | `cli.mjs`, `action.mjs` | Entry points |
 | `action.yml` | Composite GitHub Action |
-| `lib/run.mjs` | Runs the check, sets the exit code and handles internal errors |
+| `lib/run.mjs` | Runs the check, handles internal errors, and exits when all output is written |
 | `lib/options.mjs` | Validates the URL, token and options |
 | `lib/diagnose.mjs` | Controls the exchange and sets the status |
 | `lib/rpc.mjs` | Sends the permitted MCP messages |
@@ -33,7 +33,10 @@ For an older session, MCP Doctor sends DELETE and then asks for the tools again.
 ## Set the status
 
 1. A completed exchange gives `working`. A result counts only with a 2xx status other than 202.
-   If the tool list needs access, the status is `protected`. A refused `notifications/initialized` is then not an error.
+   If the tool list needs access and no tools were read, the status is `protected`. If some tools were read, the status stays
+   `working` with `tools-access-partial`.
+   A refused `notifications/initialized` is not an error if the tool list then fails with HTTP 4xx, because missing access can
+   explain that failure. For HTTP 5xx, a time limit or a server without tools, both faults are shown.
 2. HTTP 401, 402 or 403 without an exchange gives `protected`.
 3. A redirect gives `redirect`. MCP requests never follow redirects.
 4. If a GET request returns HTTP 200, the URL is a page. An event stream indicates the old transport.
@@ -47,7 +50,9 @@ warning, because a protected server can also show a page.
 ## Limits in the tool list
 
 `http.mjs` tells if the size limit, the request time or the total time stopped an answer. Limits on a later page give
-`tools-partial`. A server fault on a later page gives `tools-page-failed`. The total time limit gives `check-incomplete`.
+`tools-partial`. A server fault on a later page gives `tools-page-failed`. The total time limit always gives `check-incomplete`,
+also during the check of OAuth metadata. A name lookup for OAuth metadata that is too slow gives the same result.
+After 10,000 tools or 16 MB in total, no more pages are read and `tools-truncated` shows that the result is partial. This limits memory.
 If one generation has a complete list, its count is used, and totals from a partial list are not shown.
 
 ## Security rules
@@ -56,8 +61,11 @@ If one generation has a complete list, its count is used, and totals from a part
   Markdown and workflow commands have separate escaping.
 - The token goes only to the given MCP URL. Metadata requests never contain it.
 - The report hides the token and query values of 6 or more characters, also if the server repeats them.
-  `createCleaner` hides them before it shortens text, so that no part of a secret stays. It also finds percent-encoded forms.
-  Use the `clean` function for all server text. The last step in `diagnose` hides secrets again.
+  `createCleaner` hides them before it shortens text, so that no part of a secret stays.
+- `redact` finds all secrets first and then replaces them in one step. Thus `[hidden]` is never replaced again. It decodes percent,
+  JSON and HTML escapes for up to 3 rounds, and ignores the case of ASCII letters. MCP revision dates stay visible.
+  Base64, hashes, more rounds, split secrets and parts of a secret are not found. The README tells the user this.
+- Use the `clean` function for all server text and for the URL. The last step in `diagnose` hides secrets again.
 - Redirect targets show no query. A relative target is resolved first.
 - Remote values can be deep, very large or impossible to convert to text. Use `toText` and `jsonByteLength`, not `String`,
   `JSON.stringify` or spread arguments.
@@ -66,7 +74,8 @@ If one generation has a complete list, its count is used, and totals from a part
 - The address is resolved again when the request is sent. A DNS change between these steps is a known residual risk.
   Solve this before you offer a hosted service.
 - The URL that the user gives can be local. This is intended for tests before deployment.
-- Time, answer size and tool pages have limits in `DEFAULT_LIMITS`.
+- A name lookup cannot be cancelled. For this reason, `runAndExit` ends the process and does not wait for open handles.
+- Time, answer size, tool pages, tool count and total tool size have limits in `DEFAULT_LIMITS`.
 
 ## Sources
 
