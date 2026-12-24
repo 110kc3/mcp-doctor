@@ -5,7 +5,13 @@ Its main purpose is to show how well a model can use your tools. It also checks 
 
 ## Use the CLI
 
-You need Node 22 or newer.
+You need Node 22 or newer. Run it without an installation:
+
+```bash
+npx github:110kc3/mcp-doctor https://example.com/mcp
+```
+
+Or clone this repository and run:
 
 ```bash
 node cli.mjs https://example.com/mcp
@@ -34,8 +40,6 @@ A secret of 6 or 7 characters that itself contains escape codes, such as `%b0`, 
 its characters, or only a part of the secret. Do not publish the report of a server that you do not trust.
 
 ## Use the GitHub Action
-
-This repository is private now, so other accounts cannot use the action.
 
 ```yaml
 - uses: actions/setup-node@v7
