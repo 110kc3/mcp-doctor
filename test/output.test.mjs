@@ -8,8 +8,9 @@ import { diagnose } from '../lib/diagnose.mjs';
 import { createFinding, FINDING_IDS, SEVERITIES } from '../lib/findings.mjs';
 import { parseArguments, UsageError } from '../lib/options.mjs';
 import { renderMarkdown, renderText } from '../lib/report.mjs';
-import { cleanText, workflowCommand } from '../lib/text.mjs';
-import { closeServers, GOOD_TOOL, mcpHandler, startServer } from './fixture-server.mjs';
+import { runCheck } from '../lib/run.mjs';
+import { cleanText, displayUrl, redact, workflowCommand } from '../lib/text.mjs';
+import { closeServers, GOOD_TOOL, mcpHandler, sendJson, startServer } from './fixture-server.mjs';
 
 afterEach(closeServers);
 
@@ -85,4 +86,79 @@ test('the action writes outputs and a summary, and returns the exit code', async
   } finally {
     rmSync(directory, { recursive: true });
   }
+});
+
+const LONG_TOKEN = `eyJhbGciOiJSUzI1NiJ9.${'A1b2C3d4'.repeat(40)}`;
+
+const refuseWith = (describe) => ({ request, response, message }) =>
+  sendJson(response, { jsonrpc: '2.0', id: message?.id, error: { code: -32000, message: describe(request) } }, { status: 400 });
+
+test('a long token is hidden before the text is shortened', async () => {
+  const visibleStart = LONG_TOKEN.slice(0, 12);
+  const refused = await startServer(refuseWith(({ headers }) => `Unknown token ${headers.authorization}`));
+  const named = await startServer(mcpHandler({
+    tools: [{ ...GOOD_TOOL, name: `${'x'.repeat(20)} ${LONG_TOKEN}` }],
+    serverInfo: { name: `${'y'.repeat(100)}${LONG_TOKEN}`, version: '1' }, version: LONG_TOKEN,
+  }));
+  for (const { url } of [refused, named]) {
+    const text = JSON.stringify(await diagnose({ url, token: LONG_TOKEN }));
+    assert.ok(!text.includes(visibleStart));
+    assert.match(text, /\[hidden\]/);
+  }
+});
+
+test('encoded secrets and redirect queries are hidden', async () => {
+  const echo = await startServer(refuseWith(({ url }) => `No route ${url.replaceAll('%2F', '%2f')}`));
+  const report = await diagnose({ url: `${echo.url}?key=abc%2Fdef%2Bghi%3D%3D` });
+  assert.match(report.findings[0].detail, /No route \/mcp\?key=\[hidden\]$/);
+  const redirecting = await startServer(({ response }) => response.writeHead(302, { location: '/login?session=server-value' }).end());
+  assert.equal((await diagnose({ url: redirecting.url })).findings[0].detail, `HTTP 302 to ${redirecting.origin}/login?[hidden]`);
+  assert.equal(redact('é a%20b+c%2Fd%2fe %zz ab+cdef', ['a b+c/d/e', 'ab cdef']), 'é [hidden] %zz [hidden]');
+  const longSecret = 'aB3.-_~+/='.repeat(3000);
+  assert.equal(redact(encodeURIComponent(longSecret), [longSecret]), '[hidden]');
+  assert.equal(displayUrl('https://user:pass@[bad?key=value'), 'https://[bad?[hidden]');
+});
+
+test('values that cannot become text do not stop the CLI', async () => {
+  const unreadable = { toString: null, valueOf: null };
+  const refused = await startServer(({ response, message }) =>
+    sendJson(response, { jsonrpc: '2.0', id: message?.id, error: { code: unreadable, message: unreadable } }));
+  const named = await startServer(mcpHandler({ serverInfo: { name: 'x', version: unreadable } }));
+  const results = await Promise.all([refused, named].map(({ url }) => run('cli.mjs', [url, '--json'])));
+  assert.deepEqual(results.map(({ code }) => code), [1, 0]);
+  assert.deepEqual(results.map(({ stdout }) => JSON.parse(stdout).status), ['broken', 'working']);
+});
+
+test('an internal failure has its own report and exit code, without secrets', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'mcp-doctor-'));
+  const breakClock = `--import=data:text/javascript,${encodeURIComponent('Date.now = () => { throw new RangeError(process.env.MCP_DOCTOR_TOKEN); };')}`;
+  const env = { NODE_OPTIONS: breakClock, MCP_DOCTOR_TOKEN: LONG_TOKEN };
+  try {
+    const cli = await run('cli.mjs', ['http://127.0.0.1:1/mcp?key=private-value', '--json'], env);
+    assert.equal(cli.code, 3);
+    const report = JSON.parse(cli.stdout);
+    assert.equal(report.status, 'check-failed');
+    assert.equal(report.counts.error, 1);
+    assert.equal(report.findings[0].detail, 'RangeError');
+    const outputPath = join(directory, 'output');
+    const action = await run('action.mjs', [], { ...env, INPUT_URL: 'http://127.0.0.1:1/mcp', INPUT_FAIL_ON: 'error', GITHUB_OUTPUT: outputPath });
+    assert.equal(action.code, 3);
+    assert.equal(readFileSync(outputPath, 'utf8'), 'status=check-failed\nerrors=1\nwarnings=0\n');
+    const unwritable = await run('action.mjs', [], { ...env, INPUT_URL: 'http://127.0.0.1:1/mcp', INPUT_FAIL_ON: 'error', GITHUB_OUTPUT: directory });
+    assert.equal(unwritable.code, 3);
+    for (const { stdout, stderr } of [cli, action, unwritable]) assert.doesNotMatch(stdout + stderr, /eyJh|private-value/);
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+});
+
+test('a failure while the report is made also gives a report', async () => {
+  let calls = 0;
+  const failOnce = (report) => {
+    if (calls++ === 0) throw new Error('first');
+    return report.status;
+  };
+  const check = async () => ({ url: 'x', protocolVersions: [], status: 'working', findings: [] });
+  const { output, exitCode } = await runCheck({ url: 'https://a.example/', failOn: 'error' }, failOnce, check);
+  assert.deepEqual([output, exitCode], ['check-failed', 3]);
 });

@@ -13,6 +13,9 @@ async function check(handler, options = {}) {
   return { report, calls: server.calls };
 }
 
+const answerWith = (result, options) => ({ response, message }) => sendJson(response, { jsonrpc: '2.0', id: message.id, result }, options);
+const severityOf = (report, id) => report.findings.find((finding) => finding.id === id)?.severity;
+
 const respondWith = (status, body = '', headers = {}) => ({ response }) => response.writeHead(status, headers).end(body);
 
 test('a server with both protocol eras works without faults', async () => {
@@ -61,7 +64,7 @@ test('open SSE streams are read up to the answer', async () => {
 test('the session ID is sent on every later legacy request', async () => {
   const { calls } = await check(mcpHandler({ eras: ['legacy'], sessionId: 'session-1' }));
   const start = calls.findIndex(({ message }) => message?.method === 'initialize');
-  const later = calls.slice(start + 1);
+  const later = calls.slice(start + 1).filter(({ headers }) => headers['mcp-protocol-version'] !== '2026-07-28');
   assert.equal(later.length, 4);
   assert.ok(later.every(({ headers }) => headers['mcp-session-id'] === 'session-1' && headers['mcp-protocol-version'] === '2025-11-25'));
 });
@@ -200,4 +203,147 @@ test('a login that starts at tools/list is protected', async () => {
   assert.equal(report.status, 'protected');
   assert.deepEqual(report.protocolVersions, ['2025-11-25']);
   assert.ok(ids(report).includes('login-required'));
+});
+
+const INITIALIZE_RESULT = { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'f', version: '1' } };
+
+const legacyResults = (answer) => (exchange) => {
+  const result = { initialize: INITIALIZE_RESULT, 'tools/list': { tools: [GOOD_TOOL] } }[exchange.message?.method];
+  if (!result) return respondWith(exchange.request.method === 'POST' && exchange.message.id === undefined ? 202 : 405)(exchange);
+  return answer(exchange, result);
+};
+
+const eventStream = (write) => legacyResults(({ response, message }, result) => {
+  response.writeHead(200, { 'content-type': 'text/event-stream' });
+  write(response, `data: ${JSON.stringify({ jsonrpc: '2.0', id: message.id, result })}`);
+});
+
+test('a result with an HTTP error status is not a working exchange', async () => {
+  for (const status of [202, 404, 500]) {
+    const { report } = await check(legacyResults((exchange, result) => answerWith(result, { status })(exchange)));
+    assert.equal(report.status, 'broken', status);
+    assert.match(report.findings[0].detail, /HTTP status that clients do not accept/);
+  }
+});
+
+test('later pages that reach a limit give partial counts and a warning', async () => {
+  const pages = (index) => ({ tools: [{ ...GOOD_TOOL, name: `t${index}`, description: 'x'.repeat(index ? 5000 : 5) }], ...(index ? {} : { nextCursor: '1' }) });
+  const large = await check(mcpHandler({ eras: ['legacy'], pages }), { limits: { bodyBytes: 2000 } });
+  assert.equal(large.report.toolCount, 1);
+  assert.equal(severityOf(large.report, 'tools-partial'), 'warning');
+  assert.ok(!ids(large.report).includes('tools-list-failed'));
+  const first = await check(mcpHandler({ eras: ['legacy'], tools: [{ ...GOOD_TOOL, description: 'x'.repeat(5000) }] }), { limits: { bodyBytes: 2000 } });
+  assert.equal(severityOf(first.report, 'tools-list-unread'), 'error');
+});
+
+test('a later page with a server fault is an error and keeps the partial count', async () => {
+  const pages = (index) => index ? { tools: null } : { tools: [GOOD_TOOL], nextCursor: '1' };
+  const { report } = await check(mcpHandler({ eras: ['legacy'], pages }));
+  assert.equal(report.toolCount, 1);
+  assert.equal(severityOf(report, 'tools-page-failed'), 'error');
+});
+
+test('a slow second generation does not turn a complete list into an error', async () => {
+  for (const slowMethodCall of [1, 2]) {
+    const answer = mcpHandler({
+      sessionId: 'abc',
+      pages: (index) => ({ tools: [{ ...GOOD_TOOL, name: `t${index}` }], ...(index < 2 ? { nextCursor: String(index + 1) } : {}) }),
+    });
+    let legacyLists = 0;
+    const { report } = await check((exchange) => {
+      const isLegacyList = exchange.message?.method === 'tools/list' && exchange.request.headers['mcp-protocol-version'] !== '2026-07-28';
+      if (isLegacyList && ++legacyLists >= slowMethodCall) return undefined;
+      return answer(exchange);
+    }, { limits: { totalMs: 1500 } });
+    assert.equal(report.toolCount, 3);
+    assert.deepEqual(report.findings.filter(({ severity }) => severity === 'error'), []);
+    assert.equal(report.findings.filter(({ id }) => id === 'tools-size').length, 1);
+    assert.ok(ids(report).includes(slowMethodCall === 1 ? 'check-incomplete' : 'tools-partial'));
+  }
+});
+
+test('a missing server/discover is reported for a server with both generations', async () => {
+  const { report } = await check(mcpHandler({ discover: false }));
+  assert.deepEqual(report.protocolVersions, ['2026-07-28', '2025-11-25']);
+  assert.deepEqual(ids(report), ['discover-missing']);
+  assert.equal(report.server, 'fixture 1.0.0');
+});
+
+test('a server without modern behavior does not get the modern revision', async () => {
+  const { report } = await check((exchange) => {
+    if (exchange.message?.method === 'tools/list') return answerWith({ tools: [GOOD_TOOL] })(exchange);
+    return sendJson(exchange.response, { jsonrpc: '2.0', id: exchange.message?.id, error: { code: -32601, message: 'Method not found' } });
+  });
+  assert.equal(report.status, 'broken');
+  assert.deepEqual(report.protocolVersions, []);
+  const older = await check(legacyResults((exchange, result) => answerWith(result)(exchange)));
+  assert.deepEqual(older.report.protocolVersions, ['2025-11-25']);
+});
+
+test('a login that starts after initialize gives no false errors', async () => {
+  for (const listStatus of [401, 400]) {
+    const open = mcpHandler({ eras: ['legacy'], sessionId: 'abc' });
+    const { report } = await check((exchange) => {
+      if (exchange.message?.method === 'notifications/initialized') return respondWith(401)(exchange);
+      return exchange.message?.method === 'tools/list' ? respondWith(listStatus)(exchange) : open(exchange);
+    });
+    assert.equal(report.status, 'protected');
+    assert.deepEqual(report.findings.filter(({ severity }) => severity === 'error'), []);
+  }
+});
+
+test('a rejected notification is still an error if the tools are open', async () => {
+  const { report } = await check(mcpHandler({ eras: ['legacy'], initializedStatus: 401 }));
+  assert.equal(report.status, 'working');
+  assert.ok(ids(report).includes('initialized-rejected'));
+});
+
+test('an event without its final blank line or with another type is not an answer', async () => {
+  for (const write of [
+    (response, data) => response.end(`${data}\n`),
+    (response, data) => response.end(data),
+    (response, data) => response.end(`event: other\n${data}\n\n`),
+  ]) {
+    const { report } = await check(eventStream(write));
+    assert.equal(report.status, 'broken');
+    assert.match(report.findings[0].detail, /no complete JSON-RPC answer/);
+  }
+});
+
+test('all SSE line breaks work on an open stream', async () => {
+  for (const lineBreak of ['\r', '\n', '\r\n']) {
+    const { report } = await check(eventStream((response, data) =>
+      response.write(`event: message${lineBreak}${data}${lineBreak}${lineBreak}`)), { limits: { requestMs: 2000 } });
+    assert.equal(report.status, 'working', JSON.stringify(lineBreak));
+  }
+  const bytewise = await check(eventStream(async (response, data) => {
+    for (const byte of Buffer.from(`id: 1\r\ndata:\r\n\r\n${data}\r\n\r\n`)) {
+      response.write(Buffer.from([byte]));
+      if (byte < 32) await new Promise((resolve) => setTimeout(resolve, 3));
+    }
+  }));
+  assert.equal(bytewise.report.status, 'working');
+});
+
+test('a JSON-RPC error without an id is read from an event stream', async () => {
+  const { report } = await check(respondWith(400, 'data: {"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Bad header"}}\n\n', { 'content-type': 'text/event-stream' }));
+  assert.match(report.findings[0].detail, /-32000: Bad header/);
+});
+
+test('a page behind HTTP 403 is a warning, and a protected server is not', async () => {
+  const page = await check(({ request, response }) =>
+    response.writeHead(request.method === 'GET' ? 200 : 403, { 'content-type': 'text/html' }).end('<html>'));
+  assert.equal(page.report.status, 'protected');
+  assert.deepEqual(ids(page.report), ['access-refused', 'page-behind-refusal']);
+  assert.equal(severityOf(page.report, 'page-behind-refusal'), 'warning');
+  const jsonRefusal = await check(({ request, response, message }) => request.method === 'GET'
+    ? response.writeHead(200, { 'content-type': 'text/html' }).end('<html>')
+    : sendJson(response, { jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'Forbidden' } }, { status: 403 }));
+  assert.deepEqual(ids(jsonRefusal.report), ['access-refused']);
+});
+
+test('a repeated cursor does not count the same tools again', async () => {
+  const { report } = await check(mcpHandler({ eras: ['legacy'], pages: () => ({ tools: [GOOD_TOOL], nextCursor: '1' }) }));
+  assert.equal(report.toolCount, 1);
+  assert.deepEqual(ids(report), ['cursor-repeated', 'older-revision']);
 });

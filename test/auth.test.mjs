@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { assertSafeMetadataUrl, isPrivateAddress, metadataUrlFromChallenge, wellKnownUrls } from '../lib/auth.mjs';
+import { assertSafeMetadataUrl, isPrivateAddress, metadataUrlFromChallenge, resourceCoversTarget, wellKnownUrls } from '../lib/auth.mjs';
 import { diagnose } from '../lib/diagnose.mjs';
 import { closeServers, mcpHandler, sendJson, startServer } from './fixture-server.mjs';
 
@@ -106,4 +106,42 @@ test('a rejected token stops before metadata discovery', async () => {
   const report = await diagnose({ url: server.url, token: TOKEN });
   assert.deepEqual(ids(report), ['token-rejected']);
   assert.ok(server.calls.every(({ path }) => path === '/mcp'));
+});
+
+test('a resource on the same origin that covers the MCP path is accepted', async () => {
+  const target = 'https://a.example/api/mcp?tenant=abc';
+  for (const resource of ['https://a.example', 'https://a.example/', 'https://A.example/api', 'https://a.example/api/mcp', 'https://a.example/api/mcp/']) {
+    assert.ok(resourceCoversTarget(resource, target), resource);
+  }
+  for (const resource of ['https://b.example/api/mcp', 'http://a.example/api/mcp', 'https://a.example/ap', 'https://a.example/other', 'https://a.example/api/mcp/x', 'none', undefined, {}]) {
+    assert.ok(!resourceCoversTarget(resource, target), String(resource));
+  }
+  const { report } = await check({
+    documents: { '/.well-known/oauth-protected-resource': ({ response, origin }) => sendJson(response, { resource: origin, authorization_servers: ['https://login.example.com'] }) },
+  });
+  assert.deepEqual(ids(report), ['login-required']);
+});
+
+test('HTTP 403 with a token is a rejected token only with evidence', async () => {
+  const expected = [
+    [undefined, 'token-access-refused', 'warning'],
+    ['Bearer error="insufficient_scope", scope="files:read"', 'token-scope-insufficient', 'error'],
+    ['Bearer error="invalid_token"', 'token-rejected', 'error'],
+  ];
+  for (const [challenge, id, severity] of expected) {
+    const open = mcpHandler({ eras: ['legacy'] });
+    const server = await startServer((exchange) => exchange.message?.method === 'tools/list'
+      ? exchange.response.writeHead(403, challenge ? { 'www-authenticate': challenge } : {}).end() : open(exchange));
+    const report = await diagnose({ url: server.url, token: TOKEN });
+    assert.deepEqual(report.findings.filter(({ severity: level }) => level !== 'info').map((finding) => [finding.id, finding.severity]), [[id, severity]]);
+  }
+});
+
+test('special IPv6 ranges are private and public addresses are not', () => {
+  for (const address of ['::', '::1', '::127.0.0.1', '::ffff:0:7f00:1', '64:ff9b:1::a00:1', '2002:7f00:1::', '2001::1', '100::1', 'fec0::1', 'fd00::1', 'fe80::1']) {
+    assert.equal(isPrivateAddress(address), true, address);
+  }
+  for (const address of ['8.8.8.8', '::ffff:8.8.8.8', '2606:4700:4700::1111', '2001:4860:4860::8888']) {
+    assert.equal(isPrivateAddress(address), false, address);
+  }
 });

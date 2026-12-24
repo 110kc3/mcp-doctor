@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-import { diagnose } from './lib/diagnose.mjs';
-import { reachesThreshold } from './lib/findings.mjs';
 import { parseArguments, USAGE, UsageError } from './lib/options.mjs';
 import { renderJson, renderText } from './lib/report.mjs';
+import { exitSafely, runCheck } from './lib/run.mjs';
 
 async function run(args, env) {
   if (args.includes('--help')) {
@@ -17,9 +16,9 @@ async function run(args, env) {
     console.error(`${error.message}\n${USAGE}`);
     return 2;
   }
-  const report = await diagnose(options);
-  console.log(options.json ? renderJson(report) : renderText(report));
-  return reachesThreshold(report.findings, options.failOn) ? 1 : 0;
+  const { output, exitCode } = await runCheck(options, options.json ? renderJson : renderText);
+  console.log(output);
+  return exitCode;
 }
 
-process.exitCode = await run(process.argv.slice(2), process.env);
+process.exitCode = await exitSafely(() => run(process.argv.slice(2), process.env));

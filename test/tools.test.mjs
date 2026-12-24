@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { diagnose } from '../lib/diagnose.mjs';
+import { jsonByteLength } from '../lib/json.mjs';
 import { closeServers, GOOD_TOOL, mcpHandler, startServer } from './fixture-server.mjs';
 
 afterEach(closeServers);
@@ -66,4 +67,28 @@ test('missing annotations are a note', async () => {
 test('unusual tool values do not stop the check', async () => {
   const findings = await findingsFor([null, 'text', { name: 7, inputSchema: { type: 'object', properties: 'none' } }, withParameters('a', { one: true, two: null })]);
   assert.ok(findings.has('tool-name-missing'));
+});
+
+test('properties must be an object and only object keys are parameters', async () => {
+  for (const properties of ['city', ['city'], null]) {
+    const findings = await findingsFor([withParameters('a', properties)]);
+    assert.ok(findings.has('tool-schema-invalid'));
+    assert.ok(!findings.has('parameters-undescribed-most'));
+  }
+  assert.ok(!(await findingsFor([{ ...GOOD_TOOL, inputSchema: { type: 'object' } }])).has('tool-schema-invalid'));
+});
+
+test('hostile sizes, nesting and names do not stop the check', async () => {
+  const many = await findingsFor(Array(200_000).fill(0));
+  assert.ok(many.has('tools-size-large'));
+  const unreadableName = { toString: null, valueOf: null };
+  assert.ok((await findingsFor([{ ...GOOD_TOOL, name: unreadableName }])).has('tool-name-missing'));
+  const depth = 50_000;
+  const nested = JSON.parse(`${'{"a":'.repeat(depth)}1${'}'.repeat(depth)}`);
+  assert.equal(jsonByteLength(nested), depth * 6 + 1);
+});
+
+test('the size is the same as the JSON text size', () => {
+  const value = { list: [1, 'é"\n', null, true, {}, []], 'key\n😀': { nested: [] }, number: 1.5e30 };
+  assert.equal(jsonByteLength(value), Buffer.byteLength(JSON.stringify(value)));
 });

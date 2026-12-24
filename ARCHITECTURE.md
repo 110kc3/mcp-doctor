@@ -4,11 +4,13 @@
 |---|---|
 | `cli.mjs`, `action.mjs` | Entry points |
 | `action.yml` | Composite GitHub Action |
+| `lib/run.mjs` | Runs the check, sets the exit code and handles internal errors |
 | `lib/options.mjs` | Validates the URL, token and options |
 | `lib/diagnose.mjs` | Controls the exchange and sets the status |
 | `lib/rpc.mjs` | Sends the permitted MCP messages |
 | `lib/http.mjs` | Limits, JSON and SSE reading |
 | `lib/tools.mjs`, `lib/usability.mjs` | Tool list and tool usability checks |
+| `lib/json.mjs` | Object test and size calculation without recursion |
 | `lib/auth.mjs` | OAuth protected resource metadata |
 | `lib/findings.mjs` | Finding catalog and severities |
 | `lib/report.mjs`, `lib/text.mjs` | Output, redaction and safe text |
@@ -19,24 +21,46 @@ MCP revision `2026-07-28` removed the `initialize` handshake and sessions. Each 
 and servers must implement `server/discover`. Older revisions start with `initialize`.
 
 MCP Doctor sends `server/discover` and then `initialize`. It checks each generation that answers. If a server supports
-only one, the report says so. If `server/discover` fails but a modern `tools/list` works, the report has `discover-missing`.
+only one, the report says so.
+
+If `server/discover` gives a JSON-RPC answer but not a usable one, MCP Doctor sends a modern `tools/list`. It also does this
+if `initialize` gives a modern error code (-32020 to -32022). The server gets revision `2026-07-28` and `discover-missing`
+only with evidence: `resultType`, `ttlMs` or `cacheScope` in the result, or a modern error code. A plain tool list is not
+evidence, because older servers can also answer it.
 
 For an older session, MCP Doctor sends DELETE and then asks for the tools again. An answer gives `session-still-answers`.
 
 ## Set the status
 
-1. A completed exchange gives `working`. If the tool list needs access, the status is `protected`.
+1. A completed exchange gives `working`. A result counts only with a 2xx status other than 202.
+   If the tool list needs access, the status is `protected`. A refused `notifications/initialized` is then not an error.
 2. HTTP 401, 402 or 403 without an exchange gives `protected`.
 3. A redirect gives `redirect`. MCP requests never follow redirects.
 4. If a GET request returns HTTP 200, the URL is a page. An event stream indicates the old transport.
 5. HTTP 5xx and other failures give `broken`.
+6. An internal error gives `check-failed` and exit code 3. The report shows only the error type, because an error message
+   can contain a secret.
+
+For HTTP 403 without a JSON-RPC body and without a challenge, a GET request looks for a page. The result is only a
+warning, because a protected server can also show a page.
+
+## Limits in the tool list
+
+`http.mjs` tells if the size limit, the request time or the total time stopped an answer. Limits on a later page give
+`tools-partial`. A server fault on a later page gives `tools-page-failed`. The total time limit gives `check-incomplete`.
+If one generation has a complete list, its count is used, and totals from a partial list are not shown.
 
 ## Security rules
 
 - Remote text is untrusted. `cleanText` removes control and direction characters and limits the length.
   Markdown and workflow commands have separate escaping.
 - The token goes only to the given MCP URL. Metadata requests never contain it.
-- The report hides the token and long query values, also if the server repeats them.
+- The report hides the token and query values of 6 or more characters, also if the server repeats them.
+  `createCleaner` hides them before it shortens text, so that no part of a secret stays. It also finds percent-encoded forms.
+  Use the `clean` function for all server text. The last step in `diagnose` hides secrets again.
+- Redirect targets show no query. A relative target is resolved first.
+- Remote values can be deep, very large or impossible to convert to text. Use `toText` and `jsonByteLength`, not `String`,
+  `JSON.stringify` or spread arguments.
 - The server controls the metadata URL. On another origin it must use HTTPS and must not resolve to a private address.
   Each redirect is checked again, with a maximum of 3.
 - The address is resolved again when the request is sent. A DNS change between these steps is a known residual risk.

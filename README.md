@@ -18,11 +18,14 @@ node cli.mjs https://example.com/mcp --fail-on warning
 | 0 | No finding at the threshold |
 | 1 | One or more findings at the threshold |
 | 2 | Wrong option, URL or token format |
+| 3 | Internal error in MCP Doctor. The check is not complete |
 
 The default threshold is `error`.
+For exit code 3, the status is `check-failed`. The JSON output and the action outputs are still valid.
 
 If the server needs a login, put a bearer token in `MCP_DOCTOR_TOKEN`. Do not put a token in the URL.
 MCP Doctor sends the token only to the URL that you give, and only over HTTPS or to your own machine.
+The report hides the token and URL query values that have 6 or more characters.
 
 ## Use the GitHub Action
 
@@ -51,6 +54,8 @@ This repository is private now, so other accounts cannot use the action.
 | No annotations | Note |
 | No description, or a name outside the MCP recommendation | Warning |
 | Duplicate name, no name, or an invalid `inputSchema` | Error |
+| A later page is too slow or too large | Warning |
+| A later page has a server fault, or a cursor comes again | Error |
 
 **The severities and limits are our judgement. They are not MCP rules.**
 
@@ -71,8 +76,24 @@ This repository is private now, so other accounts cannot use the action.
 | `unsupported-transport` | The URL seems to use the deprecated HTTP+SSE transport |
 | `unreachable` | No answer |
 | `broken` | An answer, but no MCP exchange |
+| `check-failed` | Internal error in MCP Doctor |
 
 For HTTP 401, MCP Doctor also looks for OAuth protected resource metadata (RFC 9728).
+Its `resource` value can be the MCP URL or a parent path on the same origin.
+
+If you supply a token and the server refuses it, the result depends on the evidence:
+
+| Answer | Severity |
+|---|---|
+| HTTP 401, or `invalid_token` in the challenge | Error |
+| `insufficient_scope` in the challenge | Error |
+| Other HTTP 403 | Warning |
+
+Some web pages refuse POST requests with HTTP 403. If a GET request then shows a page, the status stays `protected`
+and the report has the warning `page-behind-refusal`. Use `--fail-on warning` to make this fail.
+
+An answer counts only if the official clients can use it. A result with an HTTP error status or an SSE event without
+its final blank line does not count.
 
 ## What it sends
 
@@ -98,8 +119,13 @@ The project started by owner decision. **Demand from server owners is not tested
 ## Limits
 
 - It checks remote HTTP servers, not stdio servers.
-- It stops after 45 seconds, 20 tool pages or 4 MB in one answer. Tool counts are then partial.
+- It stops after 45 seconds, 20 tool pages, 10 seconds for one answer or 4 MB in one answer.
+- If a limit stops the tool list after the first page, tool counts are partial and the report has a warning.
+  If the first page is too slow or too large, there is no tool count and the report has an error.
+- If the 45 seconds end before a check starts or completes, the report has the warning `check-incomplete`.
+  This can occur if a server supports both protocol generations and answers slowly.
 - It does not check resources, prompts, tool results or the login itself.
+- It does not resume an SSE stream that the server closes before the answer.
 - A 403 answer can come from bot protection and not from the MCP server.
 
 ## Test
