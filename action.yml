@@ -1,0 +1,44 @@
+name: MCP Doctor by percall.dev
+description: Read-only health check for a remote MCP server URL.
+author: 110kc3
+branding:
+  icon: activity
+  color: blue
+inputs:
+  url:
+    description: URL of the MCP endpoint.
+    required: true
+  fail-on:
+    description: Lowest severity that fails the step, error or warning.
+    required: false
+    default: error
+  token:
+    description: Optional bearer token for the MCP server. Use a repository secret.
+    required: false
+    default: ""
+outputs:
+  status:
+    description: working, protected, page, redirect, unreachable, unsupported-transport or broken.
+    value: ${{ steps.check.outputs.status }}
+  errors:
+    description: Number of errors.
+    value: ${{ steps.check.outputs.errors }}
+  warnings:
+    description: Number of warnings.
+    value: ${{ steps.check.outputs.warnings }}
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        MCP_DOCTOR_TOKEN: ${{ inputs.token }}
+        DOCTOR_PATH: ${{ github.action_path }}
+      run: |
+        if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
+          echo "::error::MCP Doctor needs Node 22 or newer. Add actions/setup-node before this step."
+          exit 2
+        fi
+        node "$DOCTOR_PATH/action.mjs"

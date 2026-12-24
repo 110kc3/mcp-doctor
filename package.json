@@ -1,0 +1,17 @@
+{
+  "name": "mcp-doctor",
+  "version": "0.1.0",
+  "description": "Read-only health check for a remote MCP server URL.",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "mcp-doctor": "cli.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test --test-reporter=dot test/*.test.mjs"
+  }
+}

@@ -1,0 +1,109 @@
+# MCP Doctor
+
+MCP Doctor checks a remote MCP server from its URL. It is read-only and has no dependencies.
+Its main purpose is to show how well a model can use your tools. It also checks the protocol.
+
+## Use the CLI
+
+You need Node 22 or newer.
+
+```bash
+node cli.mjs https://example.com/mcp
+node cli.mjs https://example.com/mcp --json
+node cli.mjs https://example.com/mcp --fail-on warning
+```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | No finding at the threshold |
+| 1 | One or more findings at the threshold |
+| 2 | Wrong option, URL or token format |
+
+The default threshold is `error`.
+
+If the server needs a login, put a bearer token in `MCP_DOCTOR_TOKEN`. Do not put a token in the URL.
+MCP Doctor sends the token only to the URL that you give, and only over HTTPS or to your own machine.
+
+## Use the GitHub Action
+
+This repository is private now, so other accounts cannot use the action.
+
+```yaml
+- uses: actions/setup-node@v7
+  with:
+    node-version: 22
+- uses: 110kc3/mcp-doctor@main
+  with:
+    url: https://example.com/mcp
+    fail-on: error
+    token: ${{ secrets.MCP_TOKEN }}
+```
+
+`token` is optional. The outputs are `status`, `errors` and `warnings`.
+
+## Tool checks
+
+| Check | Severity |
+|---|---|
+| Total size of the tool definitions, a rough token estimate and the largest tools | Note, or warning above 100 KB |
+| Parameters without a description | Note, or warning if more than half have none |
+| Name with "." or more than 64 characters | Warning |
+| No annotations | Note |
+| No description, or a name outside the MCP recommendation | Warning |
+| Duplicate name, no name, or an invalid `inputSchema` | Error |
+
+**The severities and limits are our judgement. They are not MCP rules.**
+
+- The token estimate is bytes divided by 4. Real token counts are different for each model.
+- Only top-level parameters are counted. A parameter that uses `$ref` counts as described.
+- MCP accepts a "." in a name and up to 128 characters. Some model APIs accept only letters, digits, "_" and "-",
+  up to 64 characters. For this reason the finding is only a warning.
+- MCP says that tool names SHOULD be unique. We report a duplicate as an error, because a call to it is ambiguous.
+
+## Results
+
+| Status | Meaning |
+|---|---|
+| `working` | The server completed an MCP exchange |
+| `protected` | HTTP 401, 402 or 403 |
+| `page` | A web page or a document, not a server |
+| `redirect` | The URL redirects; the check stops |
+| `unsupported-transport` | The URL seems to use the deprecated HTTP+SSE transport |
+| `unreachable` | No answer |
+| `broken` | An answer, but no MCP exchange |
+
+For HTTP 401, MCP Doctor also looks for OAuth protected resource metadata (RFC 9728).
+
+## What it sends
+
+It sends `server/discover`, `initialize`, `notifications/initialized` and `tools/list`.
+It can also send a GET request to identify a page, and a DELETE request to end its own session.
+It never sends `tools/call`.
+
+## Difference from the official conformance suite
+
+The [official suite](https://github.com/modelcontextprotocol/conformance) tests clients and servers against the
+specification. It has many scenarios and validates messages against the MCP schema. Use it to prove conformance.
+
+MCP Doctor is much smaller. It does not prove conformance. It identifies URLs that are not servers, and it reports
+tool size, missing parameter descriptions and names that can cause problems in clients.
+
+## Evidence
+
+On 24 December 2026 the official suite was run on 20 listed servers. The stop rule needed at least 5 servers with
+real protocol faults. The result was 0, so **the preset need test was not passed**. In the same sample, 7 servers had
+more than 100 KB of tool definitions, and 11 had at least one parameter without a description.
+The project started by owner decision. **Demand from server owners is not tested.**
+
+## Limits
+
+- It checks remote HTTP servers, not stdio servers.
+- It stops after 45 seconds, 20 tool pages or 4 MB in one answer. Tool counts are then partial.
+- It does not check resources, prompts, tool results or the login itself.
+- A 403 answer can come from bot protection and not from the MCP server.
+
+## Test
+
+```bash
+npm test
+```

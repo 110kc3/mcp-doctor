@@ -1,0 +1,45 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm test
+      - run: cmp AGENTS.md CLAUDE.md
+
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: |
+          node test/fixture-server.mjs 8931 &
+          for attempt in $(seq 1 20); do
+            curl -s -o /dev/null http://127.0.0.1:8931/mcp && break
+            sleep 0.25
+          done
+      - id: check
+        uses: ./
+        with:
+          url: http://127.0.0.1:8931/mcp
+          fail-on: warning
+      - run: test "$STATUS" = working
+        env:
+          STATUS: ${{ steps.check.outputs.status }}
