@@ -33,7 +33,8 @@ There is demand if at least one of these is true. The limits are our judgement:
 
 1. One issue, pull request or public workflow comes from a person who is not the owner.
 2. At least 5 stars come from other people.
-3. The web version completed at least 30 checks with a browser user-agent in 14 days. The class is `mcp_check` in the Worker analytics.
+3. `by_path.mcp_check` in <https://index.percall.dev/api/stats.json> is at least 50. This counts all requests in 30 days,
+   also refused requests and approximately 10 of our own tests.
 
 If none is true, keep the tool as it is and stop the work on it.
 
