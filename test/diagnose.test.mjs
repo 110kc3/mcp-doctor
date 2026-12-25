@@ -410,3 +410,31 @@ test('open tools give a working status when another part needs access', async ()
   assert.equal(severityOf(refusedToken.report, 'token-rejected'), 'error');
   assert.ok(!JSON.stringify(refusedToken.report).includes('not checked'));
 });
+
+test('an answer that starts but does not end in time is too slow and not a page', async () => {
+  const stalls = (type) => ({ request, response }) => {
+    if (request.method === 'GET') return response.writeHead(200, { 'content-type': 'text/html' }).end('<p>Page</p>');
+    response.writeHead(200, { 'content-type': type });
+    return response.write('{"jsonrpc":');
+  };
+  for (const type of ['application/json', 'text/event-stream']) {
+    const { report } = await check(stalls(type), { limits: { requestMs: 100 } });
+    assert.equal(report.status, 'broken', type);
+    assert.deepEqual(ids(report), ['handshake-too-slow'], type);
+  }
+  const { report } = await check(stalls('text/html'), { limits: { requestMs: 100 } });
+  assert.equal(report.status, 'page');
+});
+
+test('a finding names the limit that stopped the tool list', async () => {
+  const pages = (index) => ({ tools: [{ ...GOOD_TOOL, name: `t${index}` }], nextCursor: String(index + 1) });
+  const limitOf = async (options, limits, id) => {
+    const { report } = await check(mcpHandler({ eras: ['legacy'], ...options }), { limits });
+    return report.findings.find((finding) => finding.id === id).limit;
+  };
+  assert.equal(await limitOf({ pages }, { toolPages: 2 }, 'tools-truncated'), 'tool-pages');
+  assert.equal(await limitOf({ pages }, { toolCount: 2 }, 'tools-truncated'), 'tool-count');
+  assert.equal(await limitOf({ pages }, { toolBytes: 300 }, 'tools-truncated'), 'tool-bytes');
+  const tools = [{ ...GOOD_TOOL, description: 'x'.repeat(5000) }];
+  assert.equal(await limitOf({ tools }, { bodyBytes: 2000 }, 'tools-list-unread'), 'size');
+});

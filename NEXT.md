@@ -4,16 +4,18 @@ This file is the only queue.
 
 ## State on 25 December 2026
 
-Version 0.1.0 has a CLI, a GitHub Action, a web version and local tests. The repository is public since 24 December 2026.
-The tag `v0.1.0` exists. Its GitHub release is a draft, and the action is not on GitHub Marketplace yet.
+Version 0.1.1 has a CLI, a GitHub Action, a web version and local tests. The repository is public since 24 December 2026.
+The tag `v0.1.1` exists. Its GitHub release is a draft, and the action is not on GitHub Marketplace yet.
 It is not on npm.
+
+Version 0.1.0 was never released, only tagged. Do not publish it: a hostile server can make it use much CPU time.
 
 The preset need test was **not passed**: 0 of 20 listed servers had real protocol faults, and the threshold was 5.
 The project started by owner decision. Tool usability is now the main value. Owner demand is not tested.
 
 ## Accepted work
 
-- [ ] Owner: publish the draft release `v0.1.0` and select "Publish this Action to the GitHub Marketplace".
+- [ ] Owner: publish the draft release `v0.1.1` and select "Publish this Action to the GitHub Marketplace".
   GitHub permits this only on its website, after the owner accepts the Marketplace agreement.
 - [ ] Measure use on or after 15 January 2027. Do not add features before this.
 

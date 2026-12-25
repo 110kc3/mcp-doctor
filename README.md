@@ -50,7 +50,7 @@ its characters, or only a part of the secret. Do not publish the report of a ser
 - uses: actions/setup-node@v7
   with:
     node-version: 22
-- uses: 110kc3/mcp-doctor@v0.1.0
+- uses: 110kc3/mcp-doctor@v0.1.1
   with:
     url: https://example.com/mcp
     fail-on: error

@@ -11,6 +11,7 @@
 | `lib/network.mjs` | Finds private addresses. Only for Node |
 | `lib/rpc.mjs` | Sends the permitted MCP messages |
 | `lib/http.mjs` | Limits, JSON and SSE reading |
+| `lib/version.mjs` | Version and User-Agent. A test compares it with `package.json` |
 | `lib/tools.mjs`, `lib/usability.mjs` | Tool list and tool usability checks |
 | `lib/json.mjs`, `lib/bytes.mjs` | Object test, size calculation without recursion, and byte conversion |
 | `lib/auth.mjs` | OAuth protected resource metadata |
@@ -51,6 +52,7 @@ For an older session, MCP Doctor sends DELETE and then asks for the tools again.
 2. HTTP 401, 402 or 403 without an exchange gives `protected`.
 3. A redirect gives `redirect`. MCP requests never follow redirects.
 4. If a GET request returns HTTP 200, the URL is a page. An event stream indicates the old transport.
+   A JSON or SSE answer that started but did not end in time is not a page. It gives `broken` with `handshake-too-slow`.
 5. HTTP 5xx and other failures give `broken`.
 6. An internal error gives `check-failed` and exit code 3. The report shows only the error type, because an error message
    can contain a secret.
@@ -64,6 +66,8 @@ warning, because a protected server can also show a page.
 `tools-partial`. A server fault on a later page gives `tools-page-failed`. The total time limit always gives `check-incomplete`,
 also during the check of OAuth metadata. A name lookup for OAuth metadata that is too slow gives the same result.
 After 10,000 tools or 16 MB in total, no more pages are read and `tools-truncated` shows that the result is partial. This limits memory.
+The findings `tools-list-unread`, `tools-partial` and `tools-truncated` have a `limit` field if a limit was
+the cause: `size`, `request-time`, `tool-pages`, `tool-count` or `tool-bytes`. The web version uses it, because its limits are lower.
 If one generation has a complete list, its count is used, and totals from a partial list are not shown.
 
 ## Security rules
@@ -86,6 +90,8 @@ If one generation has a complete list, its count is used, and totals from a part
   This applies to the CLI and the action. In the web version, Cloudflare refuses private addresses when it sends the request.
 - The URL that the user gives can be local. This is intended for tests before deployment.
 - A name lookup cannot be cancelled. For this reason, `runAndExit` ends the process and does not wait for open handles.
+- An event stream is read line by line. Do not search text again that was already read, because a server can send
+  very small pieces and use much CPU time.
 - Time, answer size, tool pages, tool count and total tool size have limits in `DEFAULT_LIMITS`.
 
 ## Sources
