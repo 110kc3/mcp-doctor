@@ -3,6 +3,11 @@
 MCP Doctor checks a remote MCP server from its URL. It is read-only and has no dependencies.
 Its main purpose is to show how well a model can use your tools. It also checks the protocol.
 
+## Use the web version
+
+Open [index.percall.dev/mcp-doctor.html](https://index.percall.dev/mcp-doctor.html). It needs no installation.
+It checks only public HTTPS servers, accepts no token and has lower limits than the CLI.
+
 ## Use the CLI
 
 You need Node 22 or newer. Run it without an installation:
@@ -45,7 +50,7 @@ its characters, or only a part of the secret. Do not publish the report of a ser
 - uses: actions/setup-node@v7
   with:
     node-version: 22
-- uses: 110kc3/mcp-doctor@main
+- uses: 110kc3/mcp-doctor@v0.1.0
   with:
     url: https://example.com/mcp
     fail-on: error

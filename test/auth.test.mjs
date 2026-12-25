@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { assertSafeMetadataUrl, challengeParameter, isPrivateAddress, metadataUrlFromChallenge, resourceCoversTarget, wellKnownUrls } from '../lib/auth.mjs';
+import { challengeParameter, metadataUrlFromChallenge, resourceCoversTarget, wellKnownUrls } from '../lib/auth.mjs';
 import { diagnose } from '../lib/diagnose.mjs';
+import { assertSafeMetadataUrl, isPrivateAddress } from '../lib/network.mjs';
 import { closeServers, mcpHandler, sendJson, startServer } from './fixture-server.mjs';
 
 afterEach(closeServers);

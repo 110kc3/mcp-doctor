@@ -6,14 +6,25 @@
 | `action.yml` | Composite GitHub Action |
 | `lib/run.mjs` | Runs the check, handles internal errors, and exits when all output is written |
 | `lib/options.mjs` | Validates the URL, token and options |
-| `lib/diagnose.mjs` | Controls the exchange and sets the status |
+| `lib/diagnose.mjs` | Starts the check in Node, with the address rules of `lib/network.mjs` |
+| `lib/checks.mjs` | Controls the exchange and sets the status |
+| `lib/network.mjs` | Finds private addresses. Only for Node |
 | `lib/rpc.mjs` | Sends the permitted MCP messages |
 | `lib/http.mjs` | Limits, JSON and SSE reading |
 | `lib/tools.mjs`, `lib/usability.mjs` | Tool list and tool usability checks |
-| `lib/json.mjs` | Object test and size calculation without recursion |
+| `lib/json.mjs`, `lib/bytes.mjs` | Object test, size calculation without recursion, and byte conversion |
 | `lib/auth.mjs` | OAuth protected resource metadata |
 | `lib/findings.mjs` | Finding catalog and severities |
 | `lib/report.mjs`, `lib/text.mjs` | Output, redaction and safe text |
+
+## Portable core
+
+`lib/checks.mjs` and `lib/report.mjs`, with all files that they import, use only web standard functions. A test checks this.
+Thus the same code runs in Node and in the Cloudflare Worker of the [web version](https://index.percall.dev/mcp-doctor.html).
+The caller must supply `assertSafeUrl(address, targetOrigin)`. It returns the URL, or fails if the address is not permitted.
+
+The web version is in the repository `110kc3/seo`. It has a copy of these files from a release tag.
+After a change here, make a release and then update the copy.
 
 ## Two protocol generations
 
@@ -72,7 +83,7 @@ If one generation has a complete list, its count is used, and totals from a part
 - The server controls the metadata URL. On another origin it must use HTTPS and must not resolve to a private address.
   Each redirect is checked again, with a maximum of 3.
 - The address is resolved again when the request is sent. A DNS change between these steps is a known residual risk.
-  Solve this before you offer a hosted service.
+  This applies to the CLI and the action. In the web version, Cloudflare refuses private addresses when it sends the request.
 - The URL that the user gives can be local. This is intended for tests before deployment.
 - A name lookup cannot be cancelled. For this reason, `runAndExit` ends the process and does not wait for open handles.
 - Time, answer size, tool pages, tool count and total tool size have limits in `DEFAULT_LIMITS`.
